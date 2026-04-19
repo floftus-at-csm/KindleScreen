@@ -6,7 +6,16 @@ from PIL import Image
 import io
 import threading
 import shutil
-import cv2
+import subprocess
+import sqlite3
+import json
+from datetime import datetime
+
+try:
+    import paho.mqtt.client as mqtt
+    MQTT_AVAILABLE = True
+except ImportError:
+    MQTT_AVAILABLE = False
 
 app = Flask(__name__)
 UPLOAD_FOLDER = 'static/images'
@@ -352,40 +361,14 @@ def upload_video():
         out_folder = os.path.join(app.config['UPLOAD_FOLDER'], name)
         os.makedirs(out_folder, exist_ok=True)
         
-        # Process Video
-        cap = cv2.VideoCapture(video_path)
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        
-        # Extract 1 frame per second? Or keep all?
-        # Requirement: "only take out 1 or so images every second"
-        frame_interval = int(fps) # 1 frame per second
-        if frame_interval < 1: frame_interval = 1
-        
-        count = 0
-        saved_count = 0
-        while cap.isOpened():
-            ret, frame = cap.read()
-            if not ret:
-                break
-            
-            if count % frame_interval == 0:
-                # Save frame
-                frame_name = f"frame_{saved_count:04d}.jpg"
-                save_path = os.path.join(out_folder, frame_name)
-                # Resize/Convert? Maybe just save raw for now, let render handle it.
-                # But to save space, maybe convert to current screen setup size?
-                # Optimization: Resize to fit total screen area.
-                
-                # We can't easily know the setup perfectly here, 
-                # but let's assume max width 3000? 
-                # Let's just save raw frame.
-                cv2.imwrite(save_path, frame)
-                saved_count += 1
-            
-            count += 1
-            
-        cap.release()
-        os.remove(video_path) # Cleanup video
+        # Extract 1 frame per second via ffmpeg
+        out_pattern = os.path.join(out_folder, "frame_%04d.jpg")
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", video_path, "-vf", "fps=1",
+             "-start_number", "0", out_pattern],
+            check=True,
+        )
+        os.remove(video_path)
         
     return redirect(url_for('index'))
 
@@ -406,6 +389,136 @@ def upload_to_folder(foldername):
         file.save(save_path)
     return redirect(url_for('index'))
 
+# ============================================================
+# Sensor data: SQLite storage + MQTT + HTTP ingest
+# ============================================================
+
+DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sensors.db')
+_db_lock = threading.Lock()
+
+MQTT_HOST = os.environ.get('MQTT_HOST', '127.0.0.1')
+MQTT_PORT = int(os.environ.get('MQTT_PORT', '1883'))
+MQTT_TOPIC = 'sensors/+/readings'
+
+
+def init_sensor_db():
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS readings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT NOT NULL,
+                device_timestamp TEXT,
+                moisture_raw INTEGER,
+                temp_c REAL,
+                received_at TEXT NOT NULL
+            )
+        ''')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_readings_received ON readings(received_at DESC)')
+        conn.execute('CREATE INDEX IF NOT EXISTS idx_readings_device ON readings(device_id, id DESC)')
+
+
+def store_reading(device_id, payload, source):
+    received_at = datetime.utcnow().isoformat(timespec='seconds') + 'Z'
+    moisture = payload.get('moisture_raw')
+    temp = payload.get('temp_c')
+    ts = payload.get('timestamp')
+    with _db_lock:
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute(
+                'INSERT INTO readings (device_id, device_timestamp, moisture_raw, temp_c, received_at) VALUES (?, ?, ?, ?, ?)',
+                (device_id, ts, moisture, temp, received_at),
+            )
+    print(f"[sensor/{source}] {device_id}: moisture={moisture} temp_c={temp}")
+
+
+def _on_mqtt_connect(client, userdata, flags, rc):
+    if rc == 0:
+        print(f"[mqtt] connected to {MQTT_HOST}:{MQTT_PORT}, subscribing to {MQTT_TOPIC}")
+        client.subscribe(MQTT_TOPIC)
+    else:
+        print(f"[mqtt] connect failed rc={rc}")
+
+
+def _on_mqtt_message(client, userdata, msg):
+    try:
+        payload = json.loads(msg.payload.decode('utf-8'))
+        parts = msg.topic.split('/')
+        device_id = parts[1] if len(parts) >= 2 else payload.get('device_id', 'unknown')
+        store_reading(device_id, payload, source='mqtt')
+    except Exception as e:
+        print(f"[mqtt] bad message on {msg.topic}: {e}")
+
+
+def start_mqtt_subscriber():
+    if not MQTT_AVAILABLE:
+        print("[mqtt] paho-mqtt not installed; HTTP fallback still accepts /api/sensors")
+        return
+    client = mqtt.Client()
+    client.on_connect = _on_mqtt_connect
+    client.on_message = _on_mqtt_message
+
+    def _run():
+        while True:
+            try:
+                client.connect(MQTT_HOST, MQTT_PORT, 60)
+                client.loop_forever()
+            except Exception as e:
+                print(f"[mqtt] subscriber error: {e} — retrying in 5s")
+                time.sleep(5)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+@app.route('/api/sensors', methods=['POST'])
+def ingest_sensor_http():
+    data = request.get_json(silent=True) or {}
+    device_id = data.get('device_id', 'unknown')
+    store_reading(device_id, data, source='http')
+    return jsonify({"status": "ok"})
+
+
+@app.route('/api/sensors/latest')
+def sensors_latest():
+    device_id = request.args.get('device_id')
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        if device_id:
+            row = conn.execute(
+                'SELECT * FROM readings WHERE device_id = ? ORDER BY id DESC LIMIT 1',
+                (device_id,),
+            ).fetchone()
+            return jsonify(dict(row) if row else {})
+        rows = conn.execute('''
+            SELECT r.* FROM readings r
+            JOIN (SELECT device_id, MAX(id) AS max_id FROM readings GROUP BY device_id) m
+            ON r.id = m.max_id
+            ORDER BY r.device_id
+        ''').fetchall()
+        return jsonify([dict(r) for r in rows])
+
+
+@app.route('/api/sensors/history')
+def sensors_history():
+    device_id = request.args.get('device_id')
+    limit = max(1, min(int(request.args.get('limit', 100)), 1000))
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        if device_id:
+            rows = conn.execute(
+                'SELECT * FROM readings WHERE device_id = ? ORDER BY id DESC LIMIT ?',
+                (device_id, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                'SELECT * FROM readings ORDER BY id DESC LIMIT ?',
+                (limit,),
+            ).fetchall()
+        return jsonify([dict(r) for r in rows])
+
+
+init_sensor_db()
+
+
 if __name__ == '__main__':
     os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 
@@ -419,5 +532,11 @@ if __name__ == '__main__':
         d.line((600, 0, 600, 800), fill=0, width=5)
         d.line((1200, 0, 1200, 800), fill=0, width=5)
         img.save(os.path.join(app.config['UPLOAD_FOLDER'], 'default.png'))
-        
-    app.run(host='0.0.0.0', port=5005, debug=True)
+
+    debug_mode = True
+    # Avoid starting the MQTT subscriber twice under the Flask reloader:
+    # when debug+reloader is active, only the child process has WERKZEUG_RUN_MAIN=true.
+    if not debug_mode or os.environ.get('WERKZEUG_RUN_MAIN') == 'true':
+        start_mqtt_subscriber()
+
+    app.run(host='0.0.0.0', port=5005, debug=debug_mode)
