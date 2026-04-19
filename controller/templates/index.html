@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>THE CONTROLLER</title>
+    <style>
+        :root {
+            --bg-color: #0d0d0d;
+            --panel-bg: #111;
+            --text-main: #e0e0e0;
+            --text-dim: #666;
+            --border: #333;
+            --accent: #00ff41; /* Terminal Green */
+            --highlight: #fdf500; /* Caution Yellow */
+            --danger: #ff3333;
+        }
+
+        * { box-sizing: border-box; }
+
+        body { 
+            background: var(--bg-color); 
+            color: var(--text-main); 
+            font-family: 'Courier New', Courier, monospace; 
+            margin: 0; 
+            padding: 20px; 
+            height: 100vh;
+            display: grid;
+            grid-template-columns: 320px 1fr;
+            gap: 20px;
+            overflow: hidden;
+        }
+
+        /* --- LAYOUT STRUCTURE --- */
+        aside {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            overflow-y: auto;
+        }
+
+        main {
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            height: 100%;
+            overflow: hidden;
+        }
+
+        .panel {
+            background: var(--panel-bg);
+            border: 1px solid var(--border);
+            padding: 20px;
+            position: relative;
+        }
+        
+        .panel h3 {
+            margin: 0 0 15px 0;
+            font-family: 'Times New Roman', serif;
+            font-weight: normal;
+            border-bottom: 2px solid var(--border);
+            padding-bottom: 5px;
+            color: var(--highlight);
+            font-size: 1.2em;
+            letter-spacing: 2px;
+            text-transform: uppercase;
+        }
+
+        /* --- SIDEBAR COMPONENTS --- */
+        .brand-header {
+            text-align: center;
+            border-bottom: 2px solid var(--highlight);
+            padding-bottom: 15px;
+            margin-bottom: 20px;
+        }
+        .brand-header h1 {
+            margin: 0; font-size: 1.8em; color: var(--highlight);
+            text-shadow: 0 0 10px rgba(253, 245, 0, 0.2); 
+            font-family: 'Times New Roman', serif;
+            letter-spacing: 2px;
+        }
+
+        .config-form label { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; color: var(--text-dim); font-size: 0.8em; }
+        .config-form input, .config-form select {
+            background: #000;
+            border: 1px solid var(--border);
+            color: var(--accent);
+            padding: 5px 8px;
+            font-family: inherit;
+            width: 140px;
+            font-size: 1em;
+        }
+        .config-form input:focus, .config-form select:focus { outline: none; border-color: var(--highlight); color: var(--highlight); }
+
+        .btn {
+            background: #000; border: 1px solid var(--accent); color: var(--accent);
+            padding: 10px; width: 100%; cursor: pointer; text-transform: uppercase;
+            font-weight: bold; font-family: inherit; transition: 0.2s;
+            margin-top: 10px; letter-spacing: 1px;
+        }
+        .btn:hover { background: var(--accent); color: #000; box-shadow: 0 0 15px var(--accent); }
+
+        /* UPLOAD TABS */
+        .tabs { display: flex; border-bottom: 1px solid var(--border); margin-bottom: 15px; }
+        .tabs button {
+            flex: 1; background: none; border: none; border-bottom: 2px solid transparent;
+            color: var(--text-dim); padding: 8px 0; cursor: pointer; font-family: inherit;
+        }
+        .tabs button.active { color: var(--highlight); border-bottom-color: var(--highlight); }
+        .tabs button:hover { color: var(--text-main); }
+
+        .tab-content { display: none; }
+        .tab-content.active { display: block; animation: fadein 0.3s; }
+        
+        .upload-hint { font-size: 0.7em; color: #555; margin-top: 8px; line-height: 1.4; }
+
+        /* --- VISUALIZER --- */
+        .vis-panel {
+            flex: 0 0 auto;
+            min-height: 350px;
+            display: flex;
+            flex-direction: column;
+            border-left: 4px solid var(--highlight);
+        }
+        .screen-container-wrapper {
+            flex: 1;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: radial-gradient(circle at center, #1a1a1a 0%, #000 100%);
+            border: 1px dashed #222;
+        }
+        .screen-array {
+            display: flex;
+            gap: 5px;
+            padding: 10px;
+        }
+        .status-badge {
+             position: absolute; top: 20px; right: 20px;
+             font-size: 0.8em; color: var(--accent); letter-spacing: 1px;
+             border: 1px solid var(--accent); padding: 2px 8px;
+             box-shadow: 0 0 8px rgba(0, 255, 65, 0.2);
+             animation: pulse 2s infinite;
+        }
+        @keyframes pulse { 0% { opacity: 0.7; } 50% { opacity: 1; } 100% { opacity: 0.7; } }
+
+        .k-screen {
+            background: #222;
+            border: 4px solid #111;
+            position: relative;
+            box-shadow: 0 0 30px rgba(0,0,0,0.8);
+            transition: all 0.5s ease;
+        }
+        .k-screen img { display: block; filter: grayscale(100%) sepia(20%) contrast(1.2); }
+        .k-screen .id-marker {
+            position: absolute; bottom: -24px; width: 100%; text-align: center;
+            color: var(--text-dim); font-size: 10px; letter-spacing: 2px;
+        }
+
+        /* --- LIBRARY --- */
+        .lib-panel {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden; /* container constraint */
+        }
+        .grid-wrapper {
+            flex: 1;
+            overflow-y: auto;
+            padding-right: 10px;
+        }
+        /* Custom scrollbar */
+        .grid-wrapper::-webkit-scrollbar { width: 6px; }
+        .grid-wrapper::-webkit-scrollbar-track { background: #111; }
+        .grid-wrapper::-webkit-scrollbar-thumb { background: #333; }
+        
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+            gap: 15px;
+        }
+        .film-card {
+            background: #000; border: 1px solid var(--border);
+            transition: transform 0.2s, border-color 0.2s;
+            position: relative;
+        }
+        .film-card::before {
+            content: ''; position: absolute; top: 0; left: 0; width: 4px; height: 100%;
+            background: var(--border); transition: 0.3s;
+        }
+        .film-card:hover { border-color: var(--accent); transform: translateY(-3px); }
+        .film-card:hover::before { background: var(--accent); }
+        .film-card.active { border-color: var(--highlight); box-shadow: 0 0 10px rgba(253, 245, 0, 0.1); }
+        .film-card.active::before { background: var(--highlight); }
+        
+        .thumb { height: 120px; overflow: hidden; position: relative; cursor: pointer; }
+        .thumb img { width: 100%; height: 100%; object-fit: cover; opacity: 0.6; filter: grayscale(100%); transition: 0.3s; }
+        .thumb:hover img { opacity: 1; filter: grayscale(0%); }
+        
+        .meta { padding: 10px; border-top: 1px solid #222; }
+        .title { font-size: 0.8em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 8px; color: #ccc; }
+        .actions { display: flex; justify-content: space-between; font-size: 0.7em; }
+        .act { cursor: pointer; color: var(--text-dim); transition: 0.2s;}
+        .act:hover { color: var(--accent); text-shadow: 0 0 5px var(--accent); }
+        .act.del:hover { color: var(--danger); text-shadow: 0 0 5px var(--danger); }
+
+        @keyframes fadein { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+    </style>
+</head>
+<body>
+
+    <aside>
+        <div class="panel">
+            <div class="brand-header">
+                <h1>CONTROLLER</h1>
+                <div style="font-size:0.75em; color:var(--text-dim); margin-top:5px; letter-spacing:3px;">MK.IV INTERFACE</div>
+            </div>
+
+            <div class="config-form">
+                <label>
+                    UNITS
+                    <input type="number" id="num_screens" value="{{ config.num_screens }}" min="1">
+                </label>
+                <label>
+                    MODE
+                    <select id="orientation">
+                        <option value="portrait" {% if config.orientation == 'portrait' %}selected{% endif %}>PORTRAIT</option>
+                        <option value="landscape" {% if config.orientation == 'landscape' %}selected{% endif %}>LANDSCAPE</option>
+                    </select>
+                </label>
+                <label>
+                    DITHER
+                    <select id="dither_mode">
+                        <option value="grayscale" {% if config.dither_mode == 'grayscale' %}selected{% endif %}>GRAYSCALE</option>
+                        <option value="1bit_floyd" {% if config.dither_mode == '1bit_floyd' %}selected{% endif %}>1-BIT FLOYD</option>
+                        <option value="1bit_threshold" {% if config.dither_mode == '1bit_threshold' %}selected{% endif %}>1-BIT THRESH</option>
+                    </select>
+                </label>
+                <label>
+                    FX
+                    <select id="transition_mode">
+                        <option value="instant" {% if config.transition_mode == 'instant' %}selected{% endif %}>INSTANT/CUT</option>
+                        <option value="cascade_right" {% if config.transition_mode == 'cascade_right' %}selected{% endif %}>CWAVE A</option>
+                        <option value="center_out" {% if config.transition_mode == 'center_out' %}selected{% endif %}>RADIAL</option>
+                    </select>
+                </label>
+                <label>
+                    DELAY (s)
+                    <input type="number" id="transition_delay" value="{{ config.transition_delay }}" step="0.1">
+                </label>
+                <button class="btn" onclick="updateConfig()">INITIALIZE</button>
+            </div>
+        </div>
+
+        <div class="panel" style="flex:1;">
+            <h3>INPUT STREAM</h3>
+            <div class="tabs">
+                <button class="active" onclick="tab('img')">IMG</button>
+                <button onclick="tab('anim')">SEQ</button>
+                <button onclick="tab('vid')">VID</button>
+            </div>
+
+            <div id="tab-img" class="tab-content active">
+                <form action="/upload" method="post" enctype="multipart/form-data">
+                    <input type="file" name="file" accept="image/*" required style="width:100%; color:var(--text-dim); font-size:0.8em; margin-bottom:10px;">
+                    <button type="submit" class="btn">UPLOAD</button>
+                </form>
+                <div class="upload-hint">
+                    TARGET RES: <br>
+                    <span style="color:var(--accent)">
+                        {% if config.orientation == 'landscape' %}
+                            {{ 600 * config.num_screens }}px &times; 800px
+                        {% else %}
+                            800px &times; {{ 600 * config.num_screens }}px
+                        {% endif %}
+                    </span>
+                </div>
+            </div>
+
+            <div id="tab-anim" class="tab-content">
+                <form action="/create_folder" method="post">
+                    <input type="text" name="name" placeholder="SEQ_ID" required style="width:100%; background:#000; border:1px solid #333; color:white; padding:5px; margin-bottom:10px; font-family:inherit;">
+                    <button type="submit" class="btn">CREATE SEQ</button>
+                </form>
+            </div>
+
+            <div id="tab-vid" class="tab-content">
+                 <form action="/upload_video" method="post" enctype="multipart/form-data">
+                    <input type="file" name="file" accept="video/*" required style="width:100%; color:var(--text-dim); font-size:0.8em; margin-bottom:10px;">
+                    <button type="submit" class="btn">PROCESS</button>
+                </form>
+                <div class="upload-hint">1 FRAME / SEC</div>
+            </div>
+        </div>
+    </aside>
+
+    <main>
+        <div class="panel vis-panel">
+            <div class="status-badge">
+                ACTIVE: {{ current.path }} [{{ current.type|upper }}]
+            </div>
+            <h3>SYSTEM PREVIEW</h3>
+            <div class="screen-container-wrapper">
+                <div class="screen-array" id="screenContainer">
+                    <!-- JS Injected -->
+                </div>
+            </div>
+        </div>
+
+        <div class="panel lib-panel">
+            <h3>ARCHIVES</h3>
+            <div class="grid-wrapper">
+                <div class="grid">
+                    {% for item in items %}
+                    <div class="film-card {% if item.name == current.path and item.type == current.type %}active{% endif %}">
+                        <div class="thumb" onclick="play('{{ item.type }}', '{{ item.name }}')">
+                            {% if item.type == 'image' %}
+                                <img src="/static/images/{{ item.name }}">
+                            {% else %}
+                                <div style="height:100%; display:flex; align-items:center; justify-content:center; color:#555;">
+                                    <span style="font-size:2em;">&#9654;</span>
+                                </div>
+                            {% endif %}
+                        </div>
+                        <div class="meta">
+                            <div class="title">{{ item.name }}</div>
+                            <div class="actions">
+                                <span class="act" onclick="play('{{ item.type }}', '{{ item.name }}')">LOAD</span>
+                                {% if item.type == 'folder' %}
+                                    <form action="/upload_to_folder/{{ item.name }}" method="post" enctype="multipart/form-data" style="display:inline;">
+                                        <label class="act" style="cursor:pointer;">+ <input type="file" name="file" style="display:none;" onchange="this.form.submit()"></label>
+                                    </form>
+                                {% endif %}
+                                <form action="/delete" method="post" style="display:inline;" onsubmit="return confirm('Purge?');">
+                                    <input type="hidden" name="path" value="{{ item.name }}">
+                                    <input type="hidden" name="type" value="{{ item.type }}">
+                                    <span class="act del" onclick="this.parentNode.submit()">DEL</span>
+                                </form>
+                            </div>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        const config = {{ config | tojson }};
+        const numScreens = parseInt(config.num_screens);
+        const orientation = config.orientation;
+        
+        const container = document.getElementById('screenContainer');
+        
+        // --- VISUALIZATION LOGIC ---
+        // Portrait: Side by Side (Row)
+        // Landscape: Stacked (Col)
+        
+        // --- VISUALIZATION LOGIC ---
+        // Portrait: Vertical Stack (Col) | Config 'portrait'
+        // Landscape: Side by Side (Row) | Config 'landscape'
+
+        if (orientation === 'portrait') {
+            container.style.flexDirection = 'column';
+        } else {
+            container.style.flexDirection = 'row';
+        }
+
+        let baseScale = 120; 
+        if (orientation === 'portrait') baseScale = 120; // slightly larger for vertical stack
+
+        let screenW, screenH;
+        
+        if (orientation === 'portrait') {
+            // Physical view is 4:3 (Width > Height) - STACKED
+            // 800x600
+            screenW = baseScale * (4/3); // ~133
+            screenH = baseScale;         // 100
+        } else {
+            // Physical view is 3:4 - SIDE BY SIDE
+            // 600x800
+            screenW = baseScale;         // 100
+            screenH = baseScale * (4/3); // ~133
+        }
+
+        for (let i = 0; i < numScreens; i++) {
+            let div = document.createElement('div');
+            div.className = 'k-screen';
+            div.style.width = screenW + 'px';
+            div.style.height = screenH + 'px';
+            
+            // Flex centering for rotation handling
+            div.style.display = 'flex';
+            div.style.alignItems = 'center';
+            div.style.justifyContent = 'center';
+            div.style.overflow = 'hidden';
+
+            let img = document.createElement('img');
+            img.src = `/api/render?id=${i}&t=${new Date().getTime()}`;
+            
+            if (orientation === 'portrait') {
+                // Server returns 600x800 (Tall) image.
+                // We want to fit it into 133x100 (Wide) box.
+                // We must swap dimensions and rotate.
+                img.style.width = screenH + 'px'; // 100
+                img.style.height = screenW + 'px'; // 133
+                
+                // Rotated 270 (-90) on server. To view upright: 90.
+                img.style.transform = 'rotate(90deg)';
+                img.style.flexShrink = '0';
+            } else {
+                img.style.width = '100%';
+                img.style.height = '100%';
+            }
+            
+            div.appendChild(img);
+            
+            let marker = document.createElement('div');
+            marker.className = 'id-marker';
+            marker.innerText = 'UNIT_' + (i+1);
+            div.appendChild(marker);
+            
+            container.appendChild(div);
+        }
+
+        function tab(t) {
+            document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
+            document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+            document.getElementById('tab-'+t).classList.add('active');
+            event.target.classList.add('active');
+        }
+
+        function play(type, name) {
+            let duration = 5.0;
+            if(type === 'folder') {
+                duration = prompt("FRAME DURATION (S):", "5.0");
+                if(duration === null) return;
+            }
+            
+            fetch('/api/set', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: name, type: type, duration: duration })
+            })
+            .then(res => res.json())
+            .then(data => location.reload());
+        }
+
+        function updateConfig() {
+            const data = {
+                num_screens: parseInt(document.getElementById('num_screens').value),
+                orientation: document.getElementById('orientation').value,
+                dither_mode: document.getElementById('dither_mode').value,
+                transition_mode: document.getElementById('transition_mode').value,
+                transition_delay: parseFloat(document.getElementById('transition_delay').value)
+            };
+            fetch('/api/config', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(data)
+            }).then(d => location.reload());
+        }
+    </script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# User-uploaded content
+controller/static/images/
+!controller/static/images/.gitkeep
+
+# Runtime state
+kindle-extension/config/screen_id
+
+# IDE
+.vscode/
+.idea/
