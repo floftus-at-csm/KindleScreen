@@ -15,6 +15,7 @@ controller/static/images/
 
 # Runtime state
 kindle-extension/config/screen_id
+controller/sensors.db
 
 # IDE
 .vscode/

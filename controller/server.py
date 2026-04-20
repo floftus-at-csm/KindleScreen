@@ -830,9 +830,25 @@ def render_sensor_graph_for_screen(screen_id, orientation):
     draw = ImageDraw.Draw(img)
 
     title_font = _load_font(44)
-    big_font = _load_font(96)
     small_font = _load_font(24)
     meta_font = _load_font(22)
+    RIGHT_MARGIN = 28
+
+    def _measure_w(text, font):
+        try:
+            return draw.textlength(text, font=font)
+        except AttributeError:
+            bbox = draw.textbbox((0, 0), text, font=font)
+            return bbox[2] - bbox[0]
+
+    def _fit_font(text, max_w, start_size=92, min_size=40):
+        size = start_size
+        while size > min_size:
+            f = _load_font(size)
+            if _measure_w(text, f) <= max_w:
+                return f
+            size -= 6
+        return _load_font(min_size)
 
     loc = get_assigned_sensor_for_screen(screen_id)
     if loc is None:
@@ -844,6 +860,7 @@ def render_sensor_graph_for_screen(screen_id, orientation):
         history = get_reading_history(loc['device_id'], window_s)
 
         name = (loc.get('display_name') or loc['device_id']).upper()
+        name_w = _measure_w(name, title_font)
         draw.text((24, 14), name, fill=10, font=title_font)
         draw.text((24, 66), f"ID: {loc['device_id']}    WINDOW: {window_s // 60}m    METRIC: {metric}",
                   fill=90, font=meta_font)
@@ -855,7 +872,11 @@ def render_sensor_graph_for_screen(screen_id, orientation):
         else:
             v = latest.get('moisture_raw')
             val_str = str(v) if v is not None else "--"
-        draw.text((cw - 300, 14), val_str, fill=0, font=big_font)
+        val_budget = cw - (24 + name_w + 32) - RIGHT_MARGIN
+        big_font = _fit_font(val_str, val_budget)
+        val_w = _measure_w(val_str, big_font)
+        val_x = cw - val_w - RIGHT_MARGIN
+        draw.text((val_x, 10), val_str, fill=0, font=big_font)
 
         left, right, top, bottom = 90, cw - 40, 150, ch - 44
         draw.rectangle((left, top, right, bottom), outline=60, width=2)
