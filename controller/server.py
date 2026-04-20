@@ -764,11 +764,12 @@ def _iter_polygons(geojson):
 
 
 def render_sensor_map_source(num_screens, orientation):
-    if orientation == 'landscape':
-        cw = 600 * num_screens; ch = 800
-    else:
-        cw = 800; ch = 600 * num_screens
-    img = Image.new('L', (cw, ch), 245)
+    # Content is always drawn onto a tall 800 × (600*N) canvas so the site polygon
+    # fills the long axis of the array. In landscape config (Kindles in a horizontal
+    # row), rotate the finished content 90° CCW so it spans the row; in portrait
+    # config it's already aligned with the vertical stack.
+    content_w, content_h = 800, 600 * num_screens
+    img = Image.new('L', (content_w, content_h), 245)
     draw = ImageDraw.Draw(img)
 
     geojson = load_site_geojson()
@@ -779,40 +780,46 @@ def render_sensor_map_source(num_screens, orientation):
     label_font = _load_font(28)
     val_font = _load_font(44)
 
-    if bbox is None:
+    if bbox is not None:
+        for poly in _iter_polygons(geojson):
+            for ring in poly:
+                pts = [_project_lonlat(pt[0], pt[1], bbox, content_w, content_h) for pt in ring]
+                if len(pts) >= 3:
+                    draw.polygon(pts, fill=225)
+                    for i in range(len(pts) - 1):
+                        draw.line([pts[i], pts[i + 1]], fill=20, width=3)
+
+        metric = app_config.get('sensor_metric', 'moisture_raw')
+        for loc in locs:
+            x, y = _project_lonlat(loc['lon'], loc['lat'], bbox, content_w, content_h)
+            r = 16
+            draw.ellipse((x - r - 5, y - r - 5, x + r + 5, y + r + 5), fill=255, outline=0, width=2)
+            draw.ellipse((x - r, y - r, x + r, y + r), fill=0)
+            name = loc.get('display_name') or loc['device_id']
+            latest = loc.get('latest') or {}
+            if metric == 'temp_c' and latest.get('temp_c') is not None:
+                val_str = f"{latest['temp_c']:.1f}C"
+            elif latest.get('moisture_raw') is not None:
+                val_str = str(latest['moisture_raw'])
+            else:
+                val_str = "--"
+            draw.text((x + r + 10, y - 22), name, fill=30, font=label_font)
+            draw.text((x + r + 10, y + 6), val_str, fill=0, font=val_font)
+    else:
         draw.text((30, 30), "NO SITE GEOMETRY", fill=40, font=title_font)
         draw.text((30, 90), "POST a GeoJSON FeatureCollection to /api/site", fill=90, font=label_font)
-        return img
 
-    for poly in _iter_polygons(geojson):
-        for ring in poly:
-            pts = [_project_lonlat(pt[0], pt[1], bbox, cw, ch) for pt in ring]
-            if len(pts) >= 3:
-                draw.polygon(pts, fill=225)
-                for i in range(len(pts) - 1):
-                    draw.line([pts[i], pts[i + 1]], fill=20, width=3)
+    if orientation == 'landscape':
+        img = img.rotate(90, expand=True)  # 800×(600N) → (600N)×800
 
-    metric = app_config.get('sensor_metric', 'moisture_raw')
-    for loc in locs:
-        x, y = _project_lonlat(loc['lon'], loc['lat'], bbox, cw, ch)
-        r = 16
-        draw.ellipse((x - r - 5, y - r - 5, x + r + 5, y + r + 5), fill=255, outline=0, width=2)
-        draw.ellipse((x - r, y - r, x + r, y + r), fill=0)
-        name = loc.get('display_name') or loc['device_id']
-        latest = loc.get('latest') or {}
-        if metric == 'temp_c' and latest.get('temp_c') is not None:
-            val_str = f"{latest['temp_c']:.1f}C"
-        elif latest.get('moisture_raw') is not None:
-            val_str = str(latest['moisture_raw'])
-        else:
-            val_str = "--"
-        draw.text((x + r + 10, y - 22), name, fill=30, font=label_font)
-        draw.text((x + r + 10, y + 6), val_str, fill=0, font=val_font)
-
-    draw.rectangle((0, 0, cw, 48), fill=30)
+    # Header strip sits on the final canvas so text reads naturally in both orientations.
+    final_w, final_h = img.size
+    header_draw = ImageDraw.Draw(img)
+    header_draw.rectangle((0, 0, final_w, 48), fill=30)
     hdr_font = _load_font(28)
     ts = datetime.now().strftime('%H:%M:%S')
-    draw.text((12, 10), f"SENSOR MAP  |  {len(locs)} PINS  |  {ts}", fill=240, font=hdr_font)
+    n = len(locs)
+    header_draw.text((12, 10), f"SENSOR MAP  |  {n} PINS  |  {ts}", fill=240, font=hdr_font)
     return img
 
 
@@ -824,15 +831,11 @@ def render_sensor_map_for_screen(screen_id, num_screens, orientation):
     return chunk.rotate(90, expand=True)
 
 
-def render_sensor_graph_for_screen(screen_id, orientation):
-    cw, ch = 800, 600
-    img = Image.new('L', (cw, ch), 250)
+def _draw_graph(img, screen_id, layout):
+    """Draw a sensor graph onto `img`. layout is 'landscape' (800x600 content, title+value side-by-side)
+    or 'portrait' (600x800 content, title+value stacked)."""
+    cw, ch = img.size
     draw = ImageDraw.Draw(img)
-
-    title_font = _load_font(44)
-    small_font = _load_font(24)
-    meta_font = _load_font(22)
-    RIGHT_MARGIN = 28
 
     def _measure_w(text, font):
         try:
@@ -841,91 +844,122 @@ def render_sensor_graph_for_screen(screen_id, orientation):
             bbox = draw.textbbox((0, 0), text, font=font)
             return bbox[2] - bbox[0]
 
-    def _fit_font(text, max_w, start_size=92, min_size=40):
+    def _fit_font(text, max_w, start_size, min_size):
         size = start_size
         while size > min_size:
             f = _load_font(size)
             if _measure_w(text, f) <= max_w:
                 return f
-            size -= 6
+            size -= 4
         return _load_font(min_size)
+
+    title_font = _load_font(40 if layout == 'landscape' else 34)
+    small_font = _load_font(22)
+    meta_font = _load_font(20)
+    MARGIN = 22
 
     loc = get_assigned_sensor_for_screen(screen_id)
     if loc is None:
-        draw.text((30, 30), "NO SENSOR ASSIGNED", fill=30, font=title_font)
-        draw.text((30, 100), f"Screen {screen_id} — add a sensor pin in the web UI.", fill=80, font=small_font)
+        draw.text((MARGIN, MARGIN), "NO SENSOR ASSIGNED", fill=30, font=title_font)
+        draw.text((MARGIN, MARGIN + 60),
+                  f"Screen {screen_id} — add a pin in the web UI.",
+                  fill=80, font=small_font)
+        return
+
+    metric = app_config.get('sensor_metric', 'moisture_raw')
+    window_s = int(app_config.get('sensor_window_s', 3600))
+    history = get_reading_history(loc['device_id'], window_s)
+
+    name = (loc.get('display_name') or loc['device_id']).upper()
+    latest = loc.get('latest') or {}
+    if metric == 'temp_c':
+        v = latest.get('temp_c')
+        val_str = f"{v:.1f}C" if v is not None else "--"
     else:
-        metric = app_config.get('sensor_metric', 'moisture_raw')
-        window_s = int(app_config.get('sensor_window_s', 3600))
-        history = get_reading_history(loc['device_id'], window_s)
+        v = latest.get('moisture_raw')
+        val_str = str(v) if v is not None else "--"
+    meta_str = f"ID: {loc['device_id']}  WINDOW: {window_s // 60}m  METRIC: {metric}"
 
-        name = (loc.get('display_name') or loc['device_id']).upper()
+    if layout == 'landscape':
+        # 800x600: title top-left, value big on the right
+        draw.text((MARGIN, 12), name, fill=10, font=title_font)
+        draw.text((MARGIN, 58), meta_str, fill=90, font=meta_font)
         name_w = _measure_w(name, title_font)
-        draw.text((24, 14), name, fill=10, font=title_font)
-        draw.text((24, 66), f"ID: {loc['device_id']}    WINDOW: {window_s // 60}m    METRIC: {metric}",
-                  fill=90, font=meta_font)
-
-        latest = loc.get('latest') or {}
-        if metric == 'temp_c':
-            v = latest.get('temp_c')
-            val_str = f"{v:.1f}C" if v is not None else "--"
-        else:
-            v = latest.get('moisture_raw')
-            val_str = str(v) if v is not None else "--"
-        val_budget = cw - (24 + name_w + 32) - RIGHT_MARGIN
-        big_font = _fit_font(val_str, val_budget)
+        val_budget = cw - (MARGIN + name_w + 24) - MARGIN
+        big_font = _fit_font(val_str, max(80, val_budget), start_size=88, min_size=36)
         val_w = _measure_w(val_str, big_font)
-        val_x = cw - val_w - RIGHT_MARGIN
-        draw.text((val_x, 10), val_str, fill=0, font=big_font)
+        draw.text((cw - val_w - MARGIN, 8), val_str, fill=0, font=big_font)
+        chart_top = 118
+    else:
+        # 600x800: stack title, value, chart vertically
+        title_font = _fit_font(name, cw - 2 * MARGIN, start_size=40, min_size=24)
+        draw.text((MARGIN, 14), name, fill=10, font=title_font)
+        draw.text((MARGIN, 60), meta_str, fill=90, font=meta_font)
+        big_font = _fit_font(val_str, cw - 2 * MARGIN, start_size=140, min_size=48)
+        val_w = _measure_w(val_str, big_font)
+        # Center the big value horizontally
+        draw.text(((cw - val_w) / 2, 96), val_str, fill=0, font=big_font)
+        chart_top = 260
 
-        left, right, top, bottom = 90, cw - 40, 150, ch - 44
-        draw.rectangle((left, top, right, bottom), outline=60, width=2)
+    left = MARGIN + 40
+    right = cw - MARGIN
+    top = chart_top
+    bottom = ch - 44
+    draw.rectangle((left, top, right, bottom), outline=60, width=2)
 
-        pts = []
-        for row in history:
-            val = row.get(metric)
-            ts = row.get('received_at')
-            if val is None or not ts:
-                continue
-            try:
-                t = datetime.fromisoformat(ts.replace('Z', '+00:00')).timestamp()
-            except Exception:
-                continue
-            pts.append((t, float(val)))
+    pts = []
+    for row in history:
+        val = row.get(metric)
+        ts = row.get('received_at')
+        if val is None or not ts:
+            continue
+        try:
+            t = datetime.fromisoformat(ts.replace('Z', '+00:00')).timestamp()
+        except Exception:
+            continue
+        pts.append((t, float(val)))
 
-        if len(pts) < 2:
-            draw.text((left + 20, (top + bottom) // 2 - 12),
-                      "collecting data...", fill=100, font=small_font)
-        else:
-            t0 = pts[0][0]
-            t1 = pts[-1][0]
-            dt = max(1.0, t1 - t0)
-            ys = [v for _, v in pts]
-            vmin, vmax = min(ys), max(ys)
-            if vmax - vmin < 1e-6:
-                vmax = vmin + 1
-            plot_w = right - left
-            plot_h = bottom - top
-            plotted = [
-                (left + (t - t0) / dt * plot_w,
-                 bottom - (v - vmin) / (vmax - vmin) * plot_h)
-                for t, v in pts
-            ]
-            draw.line(plotted, fill=0, width=3)
-            px, py = plotted[-1]
-            draw.ellipse((px - 6, py - 6, px + 6, py + 6), fill=0)
+    if len(pts) < 2:
+        draw.text((left + 20, (top + bottom) // 2 - 12),
+                  "collecting data...", fill=100, font=small_font)
+    else:
+        t0 = pts[0][0]
+        t1 = pts[-1][0]
+        dt = max(1.0, t1 - t0)
+        ys = [v for _, v in pts]
+        vmin, vmax = min(ys), max(ys)
+        if vmax - vmin < 1e-6:
+            vmax = vmin + 1
+        plot_w = right - left
+        plot_h = bottom - top
+        plotted = [
+            (left + (t - t0) / dt * plot_w,
+             bottom - (v - vmin) / (vmax - vmin) * plot_h)
+            for t, v in pts
+        ]
+        draw.line(plotted, fill=0, width=3)
+        px, py = plotted[-1]
+        draw.ellipse((px - 6, py - 6, px + 6, py + 6), fill=0)
+        draw.text((MARGIN, top - 4), f"{vmax:.1f}", fill=60, font=small_font)
+        draw.text((MARGIN, bottom - 20), f"{vmin:.1f}", fill=60, font=small_font)
+        draw.text((left + 6, bottom + 8),
+                  f"{len(pts)} samples / {window_s // 60}m",
+                  fill=90, font=small_font)
 
-            draw.text((24, top - 6), f"{vmax:.1f}", fill=60, font=small_font)
-            draw.text((24, bottom - 24), f"{vmin:.1f}", fill=60, font=small_font)
-            draw.text((right - 220, bottom + 10),
-                      f"{len(pts)} samples / {window_s // 60}m",
-                      fill=90, font=small_font)
+    ts_now = datetime.now().strftime('%H:%M:%S')
+    ts_w = _measure_w(ts_now, small_font)
+    draw.text((cw - ts_w - MARGIN, ch - 26), ts_now, fill=90, font=small_font)
 
-        ts_now = datetime.now().strftime('%H:%M:%S')
-        draw.text((cw - 140, ch - 28), ts_now, fill=90, font=small_font)
 
+def render_sensor_graph_for_screen(screen_id, orientation):
     if orientation == 'portrait':
-        img = img.rotate(90, expand=True)
+        # Kindles mounted sideways: draw landscape content, rotate to 600x800 for Kindle.
+        img = Image.new('L', (800, 600), 250)
+        _draw_graph(img, screen_id, layout='landscape')
+        return img.rotate(90, expand=True)
+    # Landscape config: Kindles upright — native 600x800 portrait layout.
+    img = Image.new('L', (600, 800), 250)
+    _draw_graph(img, screen_id, layout='portrait')
     return img
 
 
