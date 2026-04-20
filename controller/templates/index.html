@@ -49,7 +49,8 @@
             flex-direction: column;
             gap: 16px;
             height: 100%;
-            overflow: hidden;
+            overflow-y: auto;
+            padding-right: 6px;
         }
 
         .panel {
@@ -188,14 +189,12 @@
 
         /* --- LIBRARY --- */
         .lib-panel {
-            flex: 1;
+            flex: 0 0 auto;
             display: flex;
             flex-direction: column;
-            overflow: hidden;
         }
         .grid-wrapper {
-            flex: 1;
-            overflow-y: auto;
+            flex: 0 0 auto;
             padding-right: 6px;
         }
 
@@ -246,6 +245,95 @@
         ::-webkit-scrollbar-thumb:hover { background: var(--highlight); }
 
         @keyframes fadein { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
+
+        /* --- SENSOR NETWORK PANEL --- */
+        .sensor-net {
+            flex: 0 0 auto;
+            display: grid;
+            grid-template-columns: 1fr 320px;
+            gap: 12px;
+            min-height: 360px;
+        }
+        .sensor-map-wrap {
+            border: 1px dashed var(--border);
+            background:
+                repeating-linear-gradient(45deg, transparent 0 8px, rgba(0,0,0,0.04) 8px 9px),
+                var(--bg-color);
+            position: relative;
+            overflow: hidden;
+        }
+        .sensor-map-wrap svg { width: 100%; height: 100%; display: block; cursor: crosshair; }
+        .sensor-map-wrap .poly { fill: var(--highlight); fill-opacity: 0.22; stroke: var(--border); stroke-width: 2; }
+        .sensor-map-wrap .pin { cursor: pointer; }
+        .sensor-map-wrap .pin circle.halo { fill: rgba(232,85,27,0.18); }
+        .sensor-map-wrap .pin circle.dot { fill: var(--accent); stroke: var(--border); stroke-width: 1.5; }
+        .sensor-map-wrap .pin.stale circle.dot { fill: var(--text-dim); }
+        .sensor-map-wrap .pin text { font-family: var(--mono); fill: var(--text-main); font-size: 11px; }
+        .sensor-map-wrap .pin text.val { font-weight: 700; font-size: 14px; }
+        .sensor-map-wrap .hint {
+            position: absolute; bottom: 6px; left: 8px;
+            font-size: 0.65rem; letter-spacing: 1px; color: var(--text-dim);
+            text-transform: uppercase; pointer-events: none;
+        }
+
+        .sensor-side {
+            display: flex; flex-direction: column; gap: 10px;
+            overflow-y: auto;
+        }
+        .sensor-row {
+            border: 1px solid var(--border);
+            padding: 8px;
+            font-size: 0.75rem;
+            cursor: pointer;
+            transition: border-color 0.15s, box-shadow 0.15s;
+        }
+        .sensor-row:hover { border-color: var(--accent); box-shadow: 0 0 8px var(--accent); }
+        .sensor-row.active { border-color: var(--highlight); box-shadow: 0 0 8px var(--highlight); }
+        .sensor-row .sn-name { color: var(--accent); letter-spacing: 1px; text-transform: uppercase; }
+        .sensor-row .sn-meta { color: var(--text-dim); font-size: 0.65rem; }
+        .sensor-row .sn-vals { display: flex; justify-content: space-between; margin-top: 4px; }
+        .sensor-row .sn-vals span { color: var(--text-main); }
+
+        .chart-panel {
+            border: 1px solid var(--border);
+            padding: 8px;
+            background: var(--panel-bg);
+        }
+        .chart-panel h4 { margin: 0 0 6px 0; font-size: 0.75rem; letter-spacing: 1px; color: var(--accent); text-transform: uppercase; }
+        .chart-svg { width: 100%; height: 120px; display: block; background: var(--bg-color); border: 1px dashed var(--border); }
+        .chart-svg path { stroke: var(--text-main); fill: none; stroke-width: 1.5; }
+        .chart-svg .axis { stroke: var(--text-dim); stroke-width: 0.5; stroke-dasharray: 2 3; }
+        .chart-svg text { font-family: var(--mono); font-size: 9px; fill: var(--text-dim); }
+
+        .sensor-actions { display: flex; gap: 6px; margin-top: 6px; }
+        .sensor-actions .btn { margin: 0; padding: 6px; font-size: 0.7rem; letter-spacing: 1px; flex: 1; }
+        .sensor-actions .btn.danger { border-color: var(--danger); color: var(--danger); }
+        .sensor-actions .btn.danger:hover { background: var(--danger); color: var(--panel-bg); box-shadow: 0 0 10px var(--danger); }
+
+        /* Simple modal for "add sensor" */
+        .modal-backdrop {
+            position: fixed; inset: 0; background: rgba(0,0,0,0.45);
+            display: none; align-items: center; justify-content: center; z-index: 100;
+        }
+        .modal-backdrop.open { display: flex; }
+        .modal {
+            background: var(--panel-bg); border: 1px solid var(--border);
+            padding: 16px; min-width: 280px; max-width: 90%;
+        }
+        .modal h3 { margin: 0 0 10px 0; color: var(--accent); letter-spacing: 2px; }
+        .modal label { display: block; font-size: 0.7rem; color: var(--text-dim); margin-bottom: 8px; letter-spacing: 1px; }
+        .modal input, .modal select {
+            display: block; width: 100%; background: transparent;
+            border: 1px solid var(--border); color: var(--text-main);
+            padding: 6px 8px; margin-top: 4px; font-family: var(--mono);
+        }
+        .modal .row { display: flex; gap: 8px; margin-top: 8px; }
+        .modal .row .btn { margin: 0; flex: 1; }
+
+        @media (max-width: 900px) {
+            .sensor-net { grid-template-columns: 1fr; min-height: auto; }
+            .sensor-side { max-height: 240px; }
+        }
 
         /* --- TABLET / SMALL DESKTOP --- */
         @media (max-width: 900px) {
@@ -365,6 +453,29 @@
                     DELAY (s)
                     <input type="number" id="transition_delay" value="{{ config.transition_delay }}" step="0.1">
                 </label>
+                <label>
+                    DISPLAY
+                    <select id="display_mode">
+                        <option value="art" {% if config.display_mode == 'art' %}selected{% endif %}>ART</option>
+                        <option value="sensor_map" {% if config.display_mode == 'sensor_map' %}selected{% endif %}>SENSOR MAP</option>
+                        <option value="sensor_graph" {% if config.display_mode == 'sensor_graph' %}selected{% endif %}>SENSOR GRAPH/SCREEN</option>
+                    </select>
+                </label>
+                <label>
+                    METRIC
+                    <select id="sensor_metric">
+                        <option value="moisture_raw" {% if config.sensor_metric == 'moisture_raw' %}selected{% endif %}>MOISTURE</option>
+                        <option value="temp_c" {% if config.sensor_metric == 'temp_c' %}selected{% endif %}>TEMP C</option>
+                    </select>
+                </label>
+                <label>
+                    K.REFRESH (s)
+                    <input type="number" id="sensor_refresh_s" value="{{ config.sensor_refresh_s }}" min="1" step="1">
+                </label>
+                <label>
+                    WINDOW (s)
+                    <input type="number" id="sensor_window_s" value="{{ config.sensor_window_s }}" min="30" step="30">
+                </label>
                 <button class="btn" onclick="updateConfig()">INITIALIZE</button>
             </div>
         </div>
@@ -411,9 +522,12 @@
         </div>
 
         <div class="panel">
-            <h3>SENSORS</h3>
-            <div id="sensorList" style="font-size:0.78rem; color:var(--text-main); line-height:1.6;">
+            <h3>LIVE FEED</h3>
+            <div id="sensorList" style="font-size:0.74rem; color:var(--text-main); line-height:1.5; max-height:240px; overflow-y:auto;">
                 <div style="color:var(--text-dim);">NO DATA YET</div>
+            </div>
+            <div class="upload-hint" style="margin-top:8px;">
+                Click the map to add a sensor. Click a pin to see its chart.
             </div>
         </div>
     </aside>
@@ -427,6 +541,54 @@
             <div class="screen-container-wrapper">
                 <div class="screen-array" id="screenContainer">
                     <!-- JS Injected -->
+                </div>
+            </div>
+        </div>
+
+        <div class="panel sensor-net">
+            <div>
+                <h3 style="margin-bottom:8px;">SENSOR NETWORK</h3>
+                <div class="sensor-map-wrap" id="mapWrap" style="height:340px;">
+                    <svg id="mapSvg" viewBox="0 0 800 1000" preserveAspectRatio="xMidYMid meet"></svg>
+                    <div class="hint">click to add sensor &bull; click pin for chart</div>
+                </div>
+            </div>
+            <div class="sensor-side">
+                <div id="sensorPinList" style="display:flex; flex-direction:column; gap:6px;"></div>
+                <div class="chart-panel" id="chartPanel" style="display:none;">
+                    <h4 id="chartTitle">SENSOR</h4>
+                    <div id="chartBody"></div>
+                    <div class="sensor-actions">
+                        <button class="btn" onclick="closeChart()">CLOSE</button>
+                        <button class="btn danger" onclick="deleteSelectedSensor()">DELETE</button>
+                    </div>
+                </div>
+                <div class="upload-hint" id="emptyHint">
+                    No sensors placed yet. Click anywhere on the map to drop a pin.
+                </div>
+            </div>
+        </div>
+
+        <div id="addModal" class="modal-backdrop">
+            <div class="modal">
+                <h3>ADD SENSOR</h3>
+                <label>DEVICE ID
+                    <select id="addDevList" onchange="onDevSelect()">
+                        <option value="__new__">-- new id --</option>
+                    </select>
+                </label>
+                <label>OR TYPE ID
+                    <input id="addDeviceId" placeholder="sensor_01">
+                </label>
+                <label>DISPLAY NAME
+                    <input id="addDisplayName" placeholder="optional">
+                </label>
+                <label>LAT / LON
+                    <input id="addLatLon" readonly>
+                </label>
+                <div class="row">
+                    <button class="btn" onclick="closeAddModal()">CANCEL</button>
+                    <button class="btn" onclick="submitAddSensor()">DROP PIN</button>
                 </div>
             </div>
         </div>
@@ -577,7 +739,11 @@
                 orientation: document.getElementById('orientation').value,
                 dither_mode: document.getElementById('dither_mode').value,
                 transition_mode: document.getElementById('transition_mode').value,
-                transition_delay: parseFloat(document.getElementById('transition_delay').value)
+                transition_delay: parseFloat(document.getElementById('transition_delay').value),
+                display_mode: document.getElementById('display_mode').value,
+                sensor_metric: document.getElementById('sensor_metric').value,
+                sensor_refresh_s: parseInt(document.getElementById('sensor_refresh_s').value) || 10,
+                sensor_window_s: parseInt(document.getElementById('sensor_window_s').value) || 3600
             };
             fetch('/api/config', {
                 method: 'POST',
@@ -586,7 +752,7 @@
             }).then(d => location.reload());
         }
 
-        // --- SENSORS ---
+        // --- LIVE FEED (sidebar) ---
         function renderSensors(rows) {
             const el = document.getElementById('sensorList');
             if (!rows || rows.length === 0) {
@@ -600,24 +766,320 @@
                 const m = r.moisture_raw == null ? '—' : r.moisture_raw;
                 const t = r.temp_c == null ? '—' : Number(r.temp_c).toFixed(1) + '°C';
                 return `
-                    <div style="border-bottom:1px dashed var(--border); padding:6px 0;">
+                    <div style="border-bottom:1px dashed var(--border); padding:5px 0;">
                         <div style="color:var(--accent); letter-spacing:1px; text-transform:uppercase;">${r.device_id}</div>
-                        <div>MOISTURE: <span style="color:var(--text-main);">${m}</span></div>
-                        <div>TEMP: <span style="color:var(--text-main);">${t}</span></div>
-                        <div style="color:var(--text-dim); font-size:0.7rem;">${age}s ago</div>
+                        <div>M: <span style="color:var(--text-main);">${m}</span> &nbsp; T: <span style="color:var(--text-main);">${t}</span></div>
+                        <div style="color:var(--text-dim); font-size:0.65rem;">${age}s ago</div>
                     </div>`;
             }).join('');
         }
-
-        async function pollSensors() {
+        async function pollLiveFeed() {
             try {
                 const res = await fetch('/api/sensors/latest');
                 const data = await res.json();
                 renderSensors(Array.isArray(data) ? data : (data.device_id ? [data] : []));
-            } catch (e) { /* network hiccup, try again next tick */ }
+            } catch (e) {}
         }
-        pollSensors();
-        setInterval(pollSensors, 2000);
+        pollLiveFeed();
+        setInterval(pollLiveFeed, 2000);
+
+        // --- SENSOR NETWORK (map + pins + chart) ---
+        const MAP_W = 800, MAP_H = 1000;
+        let site = null, sensors = [], devices = [], bbox = null, selectedDevice = null;
+        const mapSvg = document.getElementById('mapSvg');
+        const mapWrap = document.getElementById('mapWrap');
+
+        function walkCoords(coords, depth, fn) {
+            if (depth === 0) fn(coords);
+            else coords.forEach(c => walkCoords(c, depth - 1, fn));
+        }
+
+        function computeBbox() {
+            const lons = [], lats = [];
+            (site?.features || []).forEach(f => {
+                const g = f.geometry || {};
+                const d = { Point: 0, LineString: 1, Polygon: 2, MultiPolygon: 3 }[g.type];
+                if (d === undefined) return;
+                walkCoords(g.coordinates, d, c => { lons.push(c[0]); lats.push(c[1]); });
+            });
+            sensors.forEach(s => { lons.push(s.lon); lats.push(s.lat); });
+            if (!lons.length) return null;
+            const minLon = Math.min(...lons), maxLon = Math.max(...lons);
+            const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+            const dlon = (maxLon - minLon) || 1e-4;
+            const dlat = (maxLat - minLat) || 1e-4;
+            const pad = 0.12;
+            return {
+                minLon: minLon - dlon * pad, maxLon: maxLon + dlon * pad,
+                minLat: minLat - dlat * pad, maxLat: maxLat + dlat * pad
+            };
+        }
+
+        function projParams(bb, w, h) {
+            const dlon = bb.maxLon - bb.minLon;
+            const dlat = bb.maxLat - bb.minLat;
+            const latMid = (bb.minLat + bb.maxLat) / 2;
+            const stretch = Math.max(0.1, Math.cos(latMid * Math.PI / 180));
+            const effDlon = dlon * stretch;
+            const scale = Math.min(w / effDlon, h / dlat);
+            const pw = effDlon * scale, ph = dlat * scale;
+            return { scale, stretch, dx: (w - pw) / 2, dy: (h - ph) / 2, h };
+        }
+        function project(lon, lat, bb, w, h) {
+            const p = projParams(bb, w, h);
+            return [p.dx + (lon - bb.minLon) * p.stretch * p.scale,
+                    h - p.dy - (lat - bb.minLat) * p.scale];
+        }
+        function unproject(x, y, bb, w, h) {
+            const p = projParams(bb, w, h);
+            return {
+                lon: bb.minLon + (x - p.dx) / (p.stretch * p.scale),
+                lat: bb.minLat + (h - p.dy - y) / p.scale
+            };
+        }
+
+        function svgEl(tag, attrs = {}, children = []) {
+            const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+            for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+            children.forEach(c => el.appendChild(c));
+            return el;
+        }
+
+        function sensorStale(s) {
+            if (!s.latest || !s.latest.received_at) return true;
+            const age = (Date.now() - Date.parse(s.latest.received_at)) / 1000;
+            return age > 120;
+        }
+
+        function currentMetricOfSensor(s) {
+            const metric = document.getElementById('sensor_metric').value;
+            if (!s.latest) return null;
+            if (metric === 'temp_c') {
+                return s.latest.temp_c == null ? null : s.latest.temp_c.toFixed(1) + '°';
+            }
+            return s.latest.moisture_raw == null ? null : String(s.latest.moisture_raw);
+        }
+
+        function renderMap() {
+            while (mapSvg.firstChild) mapSvg.removeChild(mapSvg.firstChild);
+            bbox = computeBbox();
+            if (!bbox) {
+                const t = svgEl('text', { x: 20, y: 40, fill: 'var(--text-dim)' });
+                t.textContent = 'no geometry yet';
+                mapSvg.appendChild(t);
+                return;
+            }
+            // Polygons
+            (site?.features || []).forEach(f => {
+                const g = f.geometry || {};
+                const polys = g.type === 'Polygon' ? [g.coordinates]
+                            : g.type === 'MultiPolygon' ? g.coordinates : [];
+                polys.forEach(poly => poly.forEach(ring => {
+                    const d = ring.map((pt, i) => {
+                        const [x, y] = project(pt[0], pt[1], bbox, MAP_W, MAP_H);
+                        return (i === 0 ? 'M' : 'L') + x.toFixed(1) + ',' + y.toFixed(1);
+                    }).join(' ') + ' Z';
+                    mapSvg.appendChild(svgEl('path', { d, class: 'poly' }));
+                }));
+            });
+            // Pins
+            sensors.forEach(s => {
+                const [x, y] = project(s.lon, s.lat, bbox, MAP_W, MAP_H);
+                const g = svgEl('g', { class: 'pin' + (sensorStale(s) ? ' stale' : ''), transform: `translate(${x},${y})` });
+                g.appendChild(svgEl('circle', { class: 'halo', r: 22 }));
+                g.appendChild(svgEl('circle', { class: 'dot', r: 10 }));
+                const lbl = svgEl('text', { x: 14, y: -6 });
+                lbl.textContent = (s.display_name || s.device_id);
+                g.appendChild(lbl);
+                const val = currentMetricOfSensor(s);
+                if (val !== null) {
+                    const vt = svgEl('text', { x: 14, y: 14, class: 'val' });
+                    vt.textContent = val;
+                    g.appendChild(vt);
+                }
+                g.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    openChart(s.device_id);
+                });
+                mapSvg.appendChild(g);
+            });
+        }
+
+        function renderPinList() {
+            const el = document.getElementById('sensorPinList');
+            const empty = document.getElementById('emptyHint');
+            if (sensors.length === 0) { el.innerHTML = ''; empty.style.display = ''; return; }
+            empty.style.display = 'none';
+            el.innerHTML = sensors.map(s => {
+                const latest = s.latest || {};
+                const m = latest.moisture_raw == null ? '—' : latest.moisture_raw;
+                const t = latest.temp_c == null ? '—' : Number(latest.temp_c).toFixed(1) + '°';
+                const age = latest.received_at ? Math.round((Date.now() - Date.parse(latest.received_at)) / 1000) + 's' : '—';
+                const cls = selectedDevice === s.device_id ? 'active' : '';
+                return `<div class="sensor-row ${cls}" onclick="openChart('${s.device_id}')">
+                    <div class="sn-name">${s.display_name || s.device_id}</div>
+                    <div class="sn-meta">${s.device_id} &middot; ${age} ago</div>
+                    <div class="sn-vals"><span>M: ${m}</span><span>T: ${t}</span></div>
+                </div>`;
+            }).join('');
+        }
+
+        // --- Click-to-place ---
+        mapSvg.addEventListener('click', (evt) => {
+            if (!bbox) {
+                alert('Upload a GeoJSON FeatureCollection via POST /api/site first, then reload.');
+                return;
+            }
+            const r = mapSvg.getBoundingClientRect();
+            const svgX = (evt.clientX - r.left) / r.width * MAP_W;
+            const svgY = (evt.clientY - r.top) / r.height * MAP_H;
+            const { lon, lat } = unproject(svgX, svgY, bbox, MAP_W, MAP_H);
+            openAddModal(lon, lat);
+        });
+
+        function openAddModal(lon, lat) {
+            const m = document.getElementById('addModal');
+            m.dataset.lon = lon; m.dataset.lat = lat;
+            document.getElementById('addLatLon').value = lat.toFixed(6) + ', ' + lon.toFixed(6);
+            const sel = document.getElementById('addDevList');
+            sel.innerHTML = '<option value="__new__">-- new id --</option>';
+            devices.forEach(d => {
+                const placed = sensors.some(s => s.device_id === d.device_id);
+                if (placed) return;
+                const o = document.createElement('option');
+                o.value = d.device_id;
+                o.textContent = `${d.device_id} (${d.count} rdgs)`;
+                sel.appendChild(o);
+            });
+            document.getElementById('addDeviceId').value = '';
+            document.getElementById('addDisplayName').value = '';
+            m.classList.add('open');
+        }
+        function closeAddModal() {
+            document.getElementById('addModal').classList.remove('open');
+        }
+        function onDevSelect() {
+            const v = document.getElementById('addDevList').value;
+            if (v !== '__new__') document.getElementById('addDeviceId').value = v;
+        }
+        async function submitAddSensor() {
+            const m = document.getElementById('addModal');
+            const lon = parseFloat(m.dataset.lon);
+            const lat = parseFloat(m.dataset.lat);
+            let device_id = document.getElementById('addDeviceId').value.trim();
+            const sel = document.getElementById('addDevList').value;
+            if (!device_id && sel !== '__new__') device_id = sel;
+            if (!device_id) { alert('device_id required'); return; }
+            const display_name = document.getElementById('addDisplayName').value.trim() || device_id;
+            const res = await fetch('/api/sensors/locations', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ device_id, display_name, lat, lon })
+            });
+            if (res.ok) { closeAddModal(); await refreshSensorData(); }
+            else { alert('failed to add sensor'); }
+        }
+        async function deleteSelectedSensor() {
+            if (!selectedDevice) return;
+            if (!confirm('Delete pin for ' + selectedDevice + '?')) return;
+            await fetch('/api/sensors/locations?device_id=' + encodeURIComponent(selectedDevice), { method: 'DELETE' });
+            selectedDevice = null;
+            closeChart();
+            await refreshSensorData();
+        }
+
+        // --- Chart ---
+        function buildChart(history, metric, label, w, h) {
+            const pts = history.map(r => {
+                const t = r.received_at ? Date.parse(r.received_at) : null;
+                const v = r[metric];
+                return (t && v != null) ? { t, v: +v } : null;
+            }).filter(Boolean);
+            if (pts.length < 2) {
+                return `<div style="height:${h}px; display:flex; align-items:center; justify-content:center; color:var(--text-dim); font-size:0.7rem;">collecting data…</div>`;
+            }
+            const t0 = pts[0].t, t1 = pts[pts.length - 1].t;
+            const dt = Math.max(1, t1 - t0);
+            const vmin = Math.min(...pts.map(p => p.v));
+            const vmax = Math.max(...pts.map(p => p.v));
+            const vr = (vmax - vmin) || 1;
+            const padL = 34, padR = 6, padT = 6, padB = 14;
+            const plotW = w - padL - padR, plotH = h - padT - padB;
+            const path = pts.map((p, i) => {
+                const x = padL + (p.t - t0) / dt * plotW;
+                const y = padT + plotH - (p.v - vmin) / vr * plotH;
+                return (i === 0 ? 'M' : 'L') + x.toFixed(1) + ',' + y.toFixed(1);
+            }).join(' ');
+            const lastV = pts[pts.length - 1].v;
+            return `<svg class="chart-svg" viewBox="0 0 ${w} ${h}">
+                <line class="axis" x1="${padL}" y1="${padT}" x2="${padL}" y2="${h - padB}"/>
+                <line class="axis" x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}"/>
+                <path d="${path}"/>
+                <text x="2" y="${padT + 8}">${vmax.toFixed(1)}</text>
+                <text x="2" y="${h - padB}">${vmin.toFixed(1)}</text>
+                <text x="${padL + 4}" y="${h - 2}">${label} · last ${String(lastV).slice(0,8)} · ${pts.length}pts</text>
+            </svg>`;
+        }
+
+        async function openChart(device_id) {
+            selectedDevice = device_id;
+            const panel = document.getElementById('chartPanel');
+            const body = document.getElementById('chartBody');
+            const title = document.getElementById('chartTitle');
+            panel.style.display = '';
+            const s = sensors.find(x => x.device_id === device_id);
+            title.textContent = (s?.display_name || device_id).toUpperCase();
+            body.innerHTML = '<div style="color:var(--text-dim); font-size:0.7rem;">loading…</div>';
+            renderPinList();
+            try {
+                const window_s = parseInt(document.getElementById('sensor_window_s').value) || 3600;
+                const res = await fetch(`/api/sensors/history?device_id=${encodeURIComponent(device_id)}&limit=500`);
+                let rows = await res.json();
+                const cutoff = Date.now() - window_s * 1000;
+                rows = rows.filter(r => r.received_at && Date.parse(r.received_at) >= cutoff).reverse();
+                const w = panel.clientWidth - 16;
+                body.innerHTML =
+                    buildChart(rows, 'moisture_raw', 'moisture', w, 120) +
+                    '<div style="height:6px;"></div>' +
+                    buildChart(rows, 'temp_c', 'temp °C', w, 120);
+            } catch (e) {
+                body.innerHTML = '<div style="color:var(--danger); font-size:0.7rem;">chart error</div>';
+            }
+        }
+        function closeChart() {
+            selectedDevice = null;
+            document.getElementById('chartPanel').style.display = 'none';
+            renderPinList();
+        }
+
+        // --- Data loading ---
+        async function refreshSensorData() {
+            const [siteRes, sensorsRes, devRes] = await Promise.all([
+                fetch('/api/site').then(r => r.json()).catch(() => null),
+                fetch('/api/sensors/locations').then(r => r.json()).catch(() => []),
+                fetch('/api/sensors/devices').then(r => r.json()).catch(() => [])
+            ]);
+            site = siteRes;
+            sensors = sensorsRes || [];
+            devices = devRes || [];
+            renderMap();
+            renderPinList();
+            if (selectedDevice) openChart(selectedDevice);
+        }
+        refreshSensorData();
+        setInterval(refreshSensorData, 5000);
+
+        // --- Preview auto-refresh (for sensor modes) ---
+        function refreshPreviewImages() {
+            const imgs = container.querySelectorAll('img');
+            imgs.forEach((img, i) => {
+                img.src = `/api/render?id=${i}&t=${Date.now()}`;
+            });
+        }
+        if (config.display_mode === 'sensor_map' || config.display_mode === 'sensor_graph') {
+            const period = Math.max(1, parseInt(config.sensor_refresh_s || 10)) * 1000;
+            setInterval(refreshPreviewImages, period);
+        }
     </script>
 </body>
 </html>

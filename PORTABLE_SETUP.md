@@ -194,7 +194,42 @@ The web UI's **SENSORS** panel polls `/api/sensors/latest` every 2 seconds.
 
 ---
 
-## 7. Testing Checklist
+## 7. Auto-start on Boot
+
+`mosquitto -d`, `sshd`, and the Flask controller only survive until the phone reboots or Termux is killed. To bring the whole stack up automatically on boot, use **Termux:Boot**.
+
+1. Install [Termux:Boot](https://f-droid.org/en/packages/com.termux.boot/) from F-Droid and **open it once** (required — it won't register boot hooks otherwise).
+
+2. Disable battery optimization for Termux:Boot as well as Termux:
+   **Settings → Apps → Termux:Boot → Battery → Unrestricted**
+
+3. In Termux, create the boot script:
+
+```bash
+mkdir -p ~/.termux/boot
+cat > ~/.termux/boot/start-stack.sh <<'EOF'
+#!/data/data/com.termux/files/usr/bin/sh
+termux-wake-lock
+sshd
+mosquitto -c $PREFIX/etc/mosquitto/mosquitto.conf -d
+cd ~/KindleScreen/solution/controller && nohup python server.py > ~/controller.log 2>&1 &
+EOF
+chmod +x ~/.termux/boot/start-stack.sh
+```
+
+4. Reboot the phone and verify:
+
+```bash
+pgrep -a mosquitto     # broker running
+pgrep -af server.py    # controller running
+tail ~/controller.log  # should show [mqtt] connected to 127.0.0.1:1883
+```
+
+> **Hotspot caveat:** the LineageOS Wi-Fi hotspot does **not** auto-start on boot. The Termux:Boot script will launch mosquitto and the controller anyway, but the ESP32/Kindles have nothing to join until you toggle the hotspot on manually (or automate it via Tasker/Automate).
+
+---
+
+## 8. Testing Checklist
 
 | Check | Command / Action | Expected |
 |-------|------------------|----------|
@@ -224,8 +259,57 @@ The web UI's **SENSORS** panel polls `/api/sensors/latest` every 2 seconds.
 
 ---
 
+## 9. Displaying Sensor Data on the Kindles
+
+The controller has three **display modes**, switched from the web UI config (top-left panel, `DISPLAY` dropdown):
+
+| Mode | What the Kindles show |
+|------|-----------------------|
+| `art` | Original behaviour — the selected image or sequence, split across screens. |
+| `sensor_map` | A site map (GeoJSON) with every placed sensor as a pin + its latest reading, tiled across all screens. |
+| `sensor_graph` | One Kindle per sensor — each shows that sensor's live time-series graph of the current metric. |
+
+Additional fields next to `DISPLAY`:
+
+- `METRIC` — which value to graph / label pins with: `moisture_raw` or `temp_c`.
+- `K.REFRESH` — how often the Kindles refresh in sensor modes (seconds). 10 is fine for a demo; raise to 60+ to save e-ink wear.
+- `WINDOW` — time window for graphs, in seconds (default 3600 = 1 hour).
+
+### Define the site map
+
+The site outline lives in `controller/site.geojson` as a GeoJSON `FeatureCollection` of `Polygon` / `MultiPolygon` features. Swap it for your own site:
+
+```bash
+# from anywhere on the hotspot
+curl -X POST http://192.168.43.1:5005/api/site \
+  -H 'content-type: application/json' \
+  -d @my-site.geojson
+```
+
+Or just edit `controller/site.geojson` directly and reload the web UI.
+
+### Place sensors on the map
+
+1. In the **SENSOR NETWORK** panel of the web UI, click anywhere on the map.
+2. Pick a known `device_id` from the dropdown (any ESP32 that has ever published a reading shows up) or type a new one, optionally give it a display name, and **DROP PIN**.
+3. Click a pin (on the map or in the list) to see its moisture + temperature chart over the current `WINDOW`.
+4. Delete a pin from the chart panel.
+
+Pin locations are stored in `controller/sensors.db` (`sensor_locations` table), so they survive restarts.
+
+### How `sensor_graph` assigns sensors to screens
+
+Sensors are sorted by `device_id` (alphabetically) and mapped to screen indices in order — sensor 0 → screen 0, sensor 1 → screen 1, etc. If you have more screens than sensors, the mapping wraps. To reassign, rename the sensor (via `display_name` doesn't affect this; the mapping uses `device_id` sort order).
+
+### Kindle caveats
+
+- In `sensor_map` mode the map is rendered at `800 × (600 × num_screens)` (portrait orientation) and split identically to how art is split — the whole network layout stretches across every Kindle, one tall map.
+- In `sensor_graph` mode each Kindle renders a fully independent 800×600 chart (rotated for portrait). Refresh rate is governed by `K.REFRESH`.
+- E-ink is slow. If `K.REFRESH` is lower than ~10 s the Kindles will ghost and chew battery.
+
+---
+
 ## Going Further
 
 - **Fixed Kindle IPs:** LineageOS hotspot DHCP leases are not easily reservable. Since only the *gateway* IP matters for the Kindles, this doesn't matter in practice.
-- **Auto-start on boot:** use [Termux:Boot](https://f-droid.org/en/packages/com.termux.boot/) to launch `sshd` + the controller when the phone powers on.
 - **Internet passthrough:** use mobile data while the hotspot is active, or enable LineageOS's "hotspot while connected to Wi-Fi" option if present.

@@ -2,7 +2,8 @@ from flask import Flask, render_template, jsonify, request, send_file, redirect,
 import os
 import time
 import hashlib
-from PIL import Image
+import math
+from PIL import Image, ImageDraw, ImageFont
 import io
 import threading
 import shutil
@@ -10,6 +11,13 @@ import subprocess
 import sqlite3
 import json
 from datetime import datetime
+
+
+def _load_font(size):
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
 
 try:
     import paho.mqtt.client as mqtt
@@ -28,6 +36,10 @@ DEFAULT_CONFIG = {
     "transition_mode": "instant", # instant, cascade_left, cascade_right, center_out
     "transition_delay": 1.0, # seconds between screens for cascade
     "dither_mode": "grayscale", # grayscale, 1bit_floyd, 1bit_threshold, 1bit_bayer
+    "display_mode": "art",         # art | sensor_map | sensor_graph
+    "sensor_refresh_s": 10,        # kindle refresh cadence for sensor modes (seconds)
+    "sensor_window_s": 3600,       # graph time window (seconds)
+    "sensor_metric": "moisture_raw", # moisture_raw | temp_c
 }
 
 # Global state
@@ -153,7 +165,23 @@ def index():
 @app.route('/api/status')
 def get_status():
     screen_id = int(request.args.get('id', 0))
-    # We ignore the second return value (active_state) here, just need hash
+    mode = app_config.get('display_mode', 'art')
+    if mode in ('sensor_map', 'sensor_graph'):
+        refresh = max(1, int(app_config.get('sensor_refresh_s', 10)))
+        bucket = int(time.time() // refresh)
+        parts = [
+            mode, str(screen_id), str(bucket),
+            str(app_config.get('num_screens')),
+            str(app_config.get('orientation')),
+            str(app_config.get('sensor_window_s')),
+            str(app_config.get('sensor_metric')),
+            str(app_config.get('dither_mode')),
+        ]
+        if mode == 'sensor_graph':
+            loc = get_assigned_sensor_for_screen(screen_id)
+            parts.append((loc or {}).get('device_id', 'none'))
+        h = hashlib.md5(':'.join(parts).encode()).hexdigest()
+        return jsonify({"hash": h, "updated_at": time.time()})
     hash_val, _ = get_hash(current_state, screen_id)
     return jsonify({
         "hash": hash_val,
@@ -164,7 +192,25 @@ def get_status():
 def get_render():
     screen_id = int(request.args.get('id', 0))
     print(f"Request for Render: Screen ID {screen_id} from {request.remote_addr}")
-    
+
+    mode = app_config.get('display_mode', 'art')
+    if mode in ('sensor_map', 'sensor_graph'):
+        num_screens = int(app_config.get('num_screens', 5))
+        orientation = app_config.get('orientation', 'portrait')
+        try:
+            if mode == 'sensor_graph':
+                img = render_sensor_graph_for_screen(screen_id, orientation)
+            else:
+                img = render_sensor_map_for_screen(screen_id, num_screens, orientation)
+            img = _apply_dither(img, app_config.get('dither_mode', 'grayscale'))
+            buf = io.BytesIO()
+            img.save(buf, 'PNG')
+            buf.seek(0)
+            return send_file(buf, mimetype='image/png')
+        except Exception as e:
+            print(f"[render sensor/{mode}] {e}")
+            return str(e), 500
+
     # Determine which state corresponds to this screen right now
     _, active_state = get_hash(current_state, screen_id)
     
@@ -394,6 +440,7 @@ def upload_to_folder(foldername):
 # ============================================================
 
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sensors.db')
+SITE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'site.geojson')
 _db_lock = threading.Lock()
 
 MQTT_HOST = os.environ.get('MQTT_HOST', '127.0.0.1')
@@ -415,6 +462,73 @@ def init_sensor_db():
         ''')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_readings_received ON readings(received_at DESC)')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_readings_device ON readings(device_id, id DESC)')
+        conn.execute('''
+            CREATE TABLE IF NOT EXISTS sensor_locations (
+                device_id TEXT PRIMARY KEY,
+                display_name TEXT,
+                lat REAL NOT NULL,
+                lon REAL NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+        ''')
+
+
+def load_site_geojson():
+    if not os.path.exists(SITE_PATH):
+        return {"type": "FeatureCollection", "features": []}
+    try:
+        with open(SITE_PATH, 'r') as f:
+            return json.load(f)
+    except Exception as e:
+        print(f"[site] failed to read {SITE_PATH}: {e}")
+        return {"type": "FeatureCollection", "features": []}
+
+
+def save_site_geojson(data):
+    with open(SITE_PATH, 'w') as f:
+        json.dump(data, f, indent=2)
+
+
+def list_sensor_locations():
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        locs = conn.execute(
+            'SELECT device_id, display_name, lat, lon FROM sensor_locations ORDER BY device_id'
+        ).fetchall()
+        latest = conn.execute('''
+            SELECT r.device_id, r.moisture_raw, r.temp_c, r.device_timestamp, r.received_at
+            FROM readings r
+            JOIN (SELECT device_id, MAX(id) AS max_id FROM readings GROUP BY device_id) m
+              ON r.id = m.max_id
+        ''').fetchall()
+        latest_by = {r['device_id']: dict(r) for r in latest}
+        out = []
+        for row in locs:
+            d = dict(row)
+            d['latest'] = latest_by.get(d['device_id'])
+            out.append(d)
+        return out
+
+
+def get_reading_history(device_id, window_s):
+    cutoff = datetime.utcnow().timestamp() - float(window_s)
+    cutoff_iso = datetime.utcfromtimestamp(cutoff).isoformat(timespec='seconds') + 'Z'
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            'SELECT moisture_raw, temp_c, received_at FROM readings '
+            'WHERE device_id = ? AND received_at >= ? ORDER BY id ASC',
+            (device_id, cutoff_iso),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def get_assigned_sensor_for_screen(screen_id):
+    locs = list_sensor_locations()
+    if not locs:
+        return None
+    return locs[screen_id % len(locs)]
 
 
 def store_reading(device_id, payload, source):
@@ -497,6 +611,74 @@ def sensors_latest():
         return jsonify([dict(r) for r in rows])
 
 
+@app.route('/api/site', methods=['GET'])
+def api_site_get():
+    return jsonify(load_site_geojson())
+
+
+@app.route('/api/site', methods=['POST'])
+def api_site_post():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or data.get('type') not in ('FeatureCollection', 'Feature'):
+        return jsonify({"status": "error", "error": "expected GeoJSON FeatureCollection or Feature"}), 400
+    save_site_geojson(data)
+    return jsonify({"status": "ok"})
+
+
+@app.route('/api/sensors/locations', methods=['GET'])
+def api_sensors_locations_get():
+    return jsonify(list_sensor_locations())
+
+
+@app.route('/api/sensors/locations', methods=['POST'])
+def api_sensors_locations_post():
+    data = request.get_json(silent=True) or {}
+    device_id = (data.get('device_id') or '').strip()
+    try:
+        lat = float(data['lat'])
+        lon = float(data['lon'])
+    except (KeyError, TypeError, ValueError):
+        return jsonify({"status": "error", "error": "lat/lon required"}), 400
+    if not device_id:
+        return jsonify({"status": "error", "error": "device_id required"}), 400
+    name = (data.get('display_name') or device_id).strip()
+    now = datetime.utcnow().isoformat(timespec='seconds') + 'Z'
+    with _db_lock:
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute('''
+                INSERT INTO sensor_locations (device_id, display_name, lat, lon, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(device_id) DO UPDATE SET
+                    display_name=excluded.display_name,
+                    lat=excluded.lat,
+                    lon=excluded.lon,
+                    updated_at=excluded.updated_at
+            ''', (device_id, name, lat, lon, now, now))
+    return jsonify({"status": "ok"})
+
+
+@app.route('/api/sensors/locations', methods=['DELETE'])
+def api_sensors_locations_delete():
+    device_id = (request.args.get('device_id') or '').strip()
+    if not device_id:
+        return jsonify({"status": "error", "error": "device_id required"}), 400
+    with _db_lock:
+        with sqlite3.connect(DB_PATH) as conn:
+            conn.execute('DELETE FROM sensor_locations WHERE device_id = ?', (device_id,))
+    return jsonify({"status": "ok"})
+
+
+@app.route('/api/sensors/devices')
+def api_sensor_devices():
+    """Distinct device_ids seen in readings — helps populate the 'add sensor' UI."""
+    with sqlite3.connect(DB_PATH) as conn:
+        rows = conn.execute(
+            'SELECT device_id, COUNT(*) AS n, MAX(received_at) AS last_seen '
+            'FROM readings GROUP BY device_id ORDER BY last_seen DESC'
+        ).fetchall()
+        return jsonify([{"device_id": r[0], "count": r[1], "last_seen": r[2]} for r in rows])
+
+
 @app.route('/api/sensors/history')
 def sensors_history():
     device_id = request.args.get('device_id')
@@ -514,6 +696,224 @@ def sensors_history():
                 (limit,),
             ).fetchall()
         return jsonify([dict(r) for r in rows])
+
+
+# ============================================================
+# Sensor-mode rendering (map + per-sensor time-series) for Kindles
+# ============================================================
+
+def _compute_site_bbox(geojson, locs, pad=0.1):
+    lons, lats = [], []
+
+    def _walk(coords, depth):
+        if depth == 0:
+            lons.append(coords[0])
+            lats.append(coords[1])
+        else:
+            for c in coords:
+                _walk(c, depth - 1)
+
+    for feat in (geojson or {}).get('features', []):
+        geom = feat.get('geometry', {}) or {}
+        gtype = geom.get('type')
+        coords = geom.get('coordinates', [])
+        depth = {'Point': 0, 'LineString': 1, 'Polygon': 2, 'MultiPolygon': 3}.get(gtype)
+        if depth is None or not coords:
+            continue
+        _walk(coords, depth)
+    for loc in locs or []:
+        lons.append(loc['lon']); lats.append(loc['lat'])
+    if not lons:
+        return None
+    min_lon, max_lon = min(lons), max(lons)
+    min_lat, max_lat = min(lats), max(lats)
+    dlon = (max_lon - min_lon) or 1e-4
+    dlat = (max_lat - min_lat) or 1e-4
+    return {
+        'min_lon': min_lon - dlon * pad, 'max_lon': max_lon + dlon * pad,
+        'min_lat': min_lat - dlat * pad, 'max_lat': max_lat + dlat * pad,
+    }
+
+
+def _project_lonlat(lon, lat, bbox, cw, ch):
+    dlon = bbox['max_lon'] - bbox['min_lon']
+    dlat = bbox['max_lat'] - bbox['min_lat']
+    lat_mid = (bbox['min_lat'] + bbox['max_lat']) / 2
+    lon_stretch = max(0.1, math.cos(math.radians(lat_mid)))
+    eff_dlon = dlon * lon_stretch
+    scale = min(cw / eff_dlon, ch / dlat)
+    pw = eff_dlon * scale
+    ph = dlat * scale
+    dx = (cw - pw) / 2
+    dy = (ch - ph) / 2
+    x = dx + (lon - bbox['min_lon']) * lon_stretch * scale
+    y = ch - dy - (lat - bbox['min_lat']) * scale
+    return x, y
+
+
+def _iter_polygons(geojson):
+    for feat in (geojson or {}).get('features', []):
+        geom = feat.get('geometry', {}) or {}
+        gtype = geom.get('type')
+        coords = geom.get('coordinates', [])
+        if gtype == 'Polygon':
+            yield coords
+        elif gtype == 'MultiPolygon':
+            for p in coords:
+                yield p
+
+
+def render_sensor_map_source(num_screens, orientation):
+    if orientation == 'landscape':
+        cw = 600 * num_screens; ch = 800
+    else:
+        cw = 800; ch = 600 * num_screens
+    img = Image.new('L', (cw, ch), 245)
+    draw = ImageDraw.Draw(img)
+
+    geojson = load_site_geojson()
+    locs = list_sensor_locations()
+    bbox = _compute_site_bbox(geojson, locs, pad=0.1)
+
+    title_font = _load_font(48)
+    label_font = _load_font(28)
+    val_font = _load_font(44)
+
+    if bbox is None:
+        draw.text((30, 30), "NO SITE GEOMETRY", fill=40, font=title_font)
+        draw.text((30, 90), "POST a GeoJSON FeatureCollection to /api/site", fill=90, font=label_font)
+        return img
+
+    for poly in _iter_polygons(geojson):
+        for ring in poly:
+            pts = [_project_lonlat(pt[0], pt[1], bbox, cw, ch) for pt in ring]
+            if len(pts) >= 3:
+                draw.polygon(pts, fill=225)
+                for i in range(len(pts) - 1):
+                    draw.line([pts[i], pts[i + 1]], fill=20, width=3)
+
+    metric = app_config.get('sensor_metric', 'moisture_raw')
+    for loc in locs:
+        x, y = _project_lonlat(loc['lon'], loc['lat'], bbox, cw, ch)
+        r = 16
+        draw.ellipse((x - r - 5, y - r - 5, x + r + 5, y + r + 5), fill=255, outline=0, width=2)
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=0)
+        name = loc.get('display_name') or loc['device_id']
+        latest = loc.get('latest') or {}
+        if metric == 'temp_c' and latest.get('temp_c') is not None:
+            val_str = f"{latest['temp_c']:.1f}C"
+        elif latest.get('moisture_raw') is not None:
+            val_str = str(latest['moisture_raw'])
+        else:
+            val_str = "--"
+        draw.text((x + r + 10, y - 22), name, fill=30, font=label_font)
+        draw.text((x + r + 10, y + 6), val_str, fill=0, font=val_font)
+
+    draw.rectangle((0, 0, cw, 48), fill=30)
+    hdr_font = _load_font(28)
+    ts = datetime.now().strftime('%H:%M:%S')
+    draw.text((12, 10), f"SENSOR MAP  |  {len(locs)} PINS  |  {ts}", fill=240, font=hdr_font)
+    return img
+
+
+def render_sensor_map_for_screen(screen_id, num_screens, orientation):
+    source = render_sensor_map_source(num_screens, orientation)
+    if orientation == 'landscape':
+        return source.crop((screen_id * 600, 0, (screen_id + 1) * 600, 800))
+    chunk = source.crop((0, screen_id * 600, 800, (screen_id + 1) * 600))
+    return chunk.rotate(90, expand=True)
+
+
+def render_sensor_graph_for_screen(screen_id, orientation):
+    cw, ch = 800, 600
+    img = Image.new('L', (cw, ch), 250)
+    draw = ImageDraw.Draw(img)
+
+    title_font = _load_font(44)
+    big_font = _load_font(96)
+    small_font = _load_font(24)
+    meta_font = _load_font(22)
+
+    loc = get_assigned_sensor_for_screen(screen_id)
+    if loc is None:
+        draw.text((30, 30), "NO SENSOR ASSIGNED", fill=30, font=title_font)
+        draw.text((30, 100), f"Screen {screen_id} — add a sensor pin in the web UI.", fill=80, font=small_font)
+    else:
+        metric = app_config.get('sensor_metric', 'moisture_raw')
+        window_s = int(app_config.get('sensor_window_s', 3600))
+        history = get_reading_history(loc['device_id'], window_s)
+
+        name = (loc.get('display_name') or loc['device_id']).upper()
+        draw.text((24, 14), name, fill=10, font=title_font)
+        draw.text((24, 66), f"ID: {loc['device_id']}    WINDOW: {window_s // 60}m    METRIC: {metric}",
+                  fill=90, font=meta_font)
+
+        latest = loc.get('latest') or {}
+        if metric == 'temp_c':
+            v = latest.get('temp_c')
+            val_str = f"{v:.1f}C" if v is not None else "--"
+        else:
+            v = latest.get('moisture_raw')
+            val_str = str(v) if v is not None else "--"
+        draw.text((cw - 300, 14), val_str, fill=0, font=big_font)
+
+        left, right, top, bottom = 90, cw - 40, 150, ch - 44
+        draw.rectangle((left, top, right, bottom), outline=60, width=2)
+
+        pts = []
+        for row in history:
+            val = row.get(metric)
+            ts = row.get('received_at')
+            if val is None or not ts:
+                continue
+            try:
+                t = datetime.fromisoformat(ts.replace('Z', '+00:00')).timestamp()
+            except Exception:
+                continue
+            pts.append((t, float(val)))
+
+        if len(pts) < 2:
+            draw.text((left + 20, (top + bottom) // 2 - 12),
+                      "collecting data...", fill=100, font=small_font)
+        else:
+            t0 = pts[0][0]
+            t1 = pts[-1][0]
+            dt = max(1.0, t1 - t0)
+            ys = [v for _, v in pts]
+            vmin, vmax = min(ys), max(ys)
+            if vmax - vmin < 1e-6:
+                vmax = vmin + 1
+            plot_w = right - left
+            plot_h = bottom - top
+            plotted = [
+                (left + (t - t0) / dt * plot_w,
+                 bottom - (v - vmin) / (vmax - vmin) * plot_h)
+                for t, v in pts
+            ]
+            draw.line(plotted, fill=0, width=3)
+            px, py = plotted[-1]
+            draw.ellipse((px - 6, py - 6, px + 6, py + 6), fill=0)
+
+            draw.text((24, top - 6), f"{vmax:.1f}", fill=60, font=small_font)
+            draw.text((24, bottom - 24), f"{vmin:.1f}", fill=60, font=small_font)
+            draw.text((right - 220, bottom + 10),
+                      f"{len(pts)} samples / {window_s // 60}m",
+                      fill=90, font=small_font)
+
+        ts_now = datetime.now().strftime('%H:%M:%S')
+        draw.text((cw - 140, ch - 28), ts_now, fill=90, font=small_font)
+
+    if orientation == 'portrait':
+        img = img.rotate(90, expand=True)
+    return img
+
+
+def _apply_dither(img, mode):
+    if mode == '1bit_floyd':
+        return img.convert('1', dither=Image.Dither.FLOYDSTEINBERG)
+    if mode == '1bit_threshold':
+        return img.convert('1', dither=Image.Dither.NONE)
+    return img.convert('L')
 
 
 init_sensor_db()
